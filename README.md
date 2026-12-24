@@ -4,9 +4,12 @@ A batteries-included template for building AI agent evaluation harnesses using m
 
 ## Features
 
-- **Pydantic Configuration**: Type-safe configuration management
-- **Protocol-based Design**: Clean `Agent` and `Task` protocols for easy extensibility
-- **Result Tracking**: Structured result collection with `pydantic` models
+- **Protocol-based Design**: Small `Agent` and `Task` protocols
+- **Hard Timeouts and Concurrency**: Each trial runs in its own process, which is killed at the deadline along with its subprocesses
+- **Isolated Grading**: The agent's process receives the task input, never the grader
+- **Honest Failure Accounting**: Agent failures score 0; infrastructure and grader failures are reported separately
+- **Resumable Runs**: Results are appended to a crash-safe JSONL log
+- **Repeated Trials**: Task-level standard errors, pass@k, pass^k and paired comparisons
 - **Modern Tooling**: Built with `uv` for fast dependency management
 - **Code Quality**: Pre-configured with `ruff`, `ty`, `pytest`, and `pre-commit` hooks
 
@@ -15,10 +18,13 @@ A batteries-included template for building AI agent evaluation harnesses using m
 ```
 .
 ├── src/agent_harness/
-│   ├── agent.py               # Agent protocol
+│   ├── agent.py               # Agent protocol, AgentOutput, TrialContext, InfraError
 │   ├── config.py              # Pydantic configuration
 │   ├── harness.py             # Main Harness class
-│   ├── result.py              # Result data models
+│   ├── process.py             # Killable process per call
+│   ├── result.py              # Result and Status models
+│   ├── store.py               # JSONL result log
+│   ├── summary.py             # Aggregation and comparison
 │   ├── task.py                # Task protocol
 │   └── scripts/
 │       └── run.py             # Entry point script
@@ -48,6 +54,7 @@ When creating a new project from this template:
 3. Update `pyproject.toml`:
    - Change `name = "agent_harness"` to your project name
    - Update `module-name = ["agent_harness"]` to your project name
+   - Update `known-first-party` for ruff's import sorting
    - Update the `run` script path in `[project.scripts]`
 4. Update import statements in Python files to use your new project name
 
@@ -76,66 +83,75 @@ uv run pre-commit install
 
 ### Running the Harness
 
-Run the entry point script:
+Run the entry point script, which evaluates a toy agent:
 
 ```bash
 uv run run
 ```
 
-### Implementing Your Agent
-
-Create a class that conforms to the `Agent` protocol:
+### Implementing Your Agent and Task
 
 ```python
-from agent_harness.agent import Agent
+# my_eval.py
+from agent_harness.agent import AgentOutput, TrialContext
+from agent_harness.config import HarnessConfig
+from agent_harness.harness import Harness
+from agent_harness.summary import summarize
 
 
 class MyAgent:
-    """A custom agent implementation."""
+    name = "my-agent-v1"
 
-    def run(self, task):
-        """Run the agent on a task and return the output."""
-        # Your agent logic here
-        return "agent output"
-```
-
-### Implementing Your Task
-
-Create a class that conforms to the `Task` protocol:
-
-```python
-from agent_harness.task import Task
+    def run(self, task_input: object, context: TrialContext) -> AgentOutput:
+        # Your agent logic here. Create API clients here, not in __init__.
+        return AgentOutput(output="4", metadata={"input_tokens": 12})
 
 
 class MyTask:
-    """A custom task implementation."""
+    id = "addition-001"
+    input = "What is 2 + 2?"
 
-    @property
-    def id(self) -> str:
-        """Return the task identifier."""
-        return "my_task_001"
+    def evaluate(self, output: object) -> float:
+        return float(output == "4")
 
-    def evaluate(self, output) -> float:
-        """Evaluate agent output and return a score between 0 and 1."""
-        return 1.0 if output == "expected output" else 0.0
+
+if __name__ == "__main__":
+    config = HarnessConfig(trials=5, max_workers=4, output_dir="runs/my-agent-v1")
+    results = Harness(config).run(MyAgent(), [MyTask()])
+    print(summarize(results, k=3))
 ```
 
-### Running an Evaluation
+- Agents, tasks and outputs must be picklable, so define classes at module level and keep the `__main__` guard.
+- Raise `InfraError` for problems that are not the agent's fault, such as rate limits. Any other exception scores 0.
+- `context.seed` is the same for every agent on a given trial. It does not make a hosted model deterministic.
+- Before trusting a new task, check that an agent that does nothing scores 0 and one that returns the known answer scores 1.
 
-```python
-from agent_harness.config import HarnessConfig
-from agent_harness.harness import Harness
+### Trial Statuses
 
-config = HarnessConfig(max_workers=4, timeout=30.0)
-harness = Harness(config=config)
+| Status         | Meaning                                      | Score    |
+| -------------- | -------------------------------------------- | -------- |
+| `ok`           | The output was graded                        | 0 to 1   |
+| `agent_error`  | The agent raised an exception                | 0        |
+| `timeout`      | The agent exceeded the timeout               | 0        |
+| `crashed`      | The agent's process died, e.g. out of memory | 0        |
+| `infra_error`  | `InfraError`, or the process could not start | Unscored |
+| `grader_error` | The grader raised, hung or gave a bad score  | Unscored |
 
-agent = MyAgent()
-tasks = [MyTask()]
+Unscored trials are left out of the averages, so always report `statuses` next to the score.
 
-results = harness.run(agent, tasks)
-for result in results:
-    print(f"Task {result.task_id}: score={result.score}")
-```
+### Resuming a Run
+
+Running again with the same `output_dir` skips trials that have a score and reruns unscored ones. You can add tasks or trials to an existing run. A different agent name, seed, timeout or debug setting is refused. Changes to the code are not detected, so rename the agent or task when you change it.
+
+### Reading the Summary
+
+`summarize` averages each task's trials first and then averages over tasks. `stderr` is across tasks and is unreliable when there are few of them. Use `compare(results_a, results_b)` to compare two agents on the same tasks.
+
+### Limits
+
+- Processes are not a security sandbox. Run untrusted agents in containers.
+- A killed agent cannot clean up, so remote sandboxes or API calls may keep running.
+- On Windows, only the agent's own process is killed, not its subprocesses.
 
 ## Development
 
@@ -168,18 +184,14 @@ uv run pre-commit run --all-files
 
 ## Configuration
 
-Edit `src/agent_harness/config.py` to customize harness settings:
-
-```python
-from pydantic import BaseModel
-
-
-class HarnessConfig(BaseModel):
-    max_workers: int = 1
-    timeout: float = 60.0
-    seed: int = 42
-    debug: bool = False
-```
+| `HarnessConfig` field | Default | Meaning                                                         |
+| --------------------- | ------- | --------------------------------------------------------------- |
+| `trials`              | `1`     | Attempts per task                                               |
+| `max_workers`         | `1`     | Trials to run at once                                           |
+| `timeout`             | `60.0`  | Seconds allowed for the agent, and again for the grader         |
+| `seed`                | `42`    | Base for the per-trial seeds                                    |
+| `output_dir`          | `None`  | Where to log results; `None` keeps them in memory               |
+| `debug`               | `False` | Run in-process, let exceptions propagate and enforce no timeout |
 
 ## Dependencies
 
