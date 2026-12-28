@@ -1,9 +1,13 @@
 """Main harness module."""
 
+import logging
+
 from agent_harness.agent import Agent
 from agent_harness.config import HarnessConfig
 from agent_harness.result import Result
 from agent_harness.task import Task
+
+logger = logging.getLogger(__name__)
 
 
 class Harness:
@@ -28,6 +32,7 @@ class Harness:
                     output=str(output),
                 )
             except Exception as e:
+                logger.exception("Task %s failed", task.id)
                 result = Result(
                     task_id=task.id,
                     agent_id=repr(agent),
