@@ -42,6 +42,7 @@ When creating a new project from this template:
 
 1. Clone or fork this repository
 2. Rename the `src/agent_harness` directory to your project name:
+
    ```bash
    mv src/agent_harness src/your_project_name
    ```

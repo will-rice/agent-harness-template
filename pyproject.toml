@@ -3,8 +3,8 @@ name = "agent_harness"
 version = "0.1.0"
 description = "A general template for AI agent harness bootstrapping."
 readme = "README.md"
-authors = [{ name = "Will Rice", email = "wrice20@gmail.com" }]
 requires-python = ">=3.13"
+authors = [{ name = "Will Rice", email = "wrice20@gmail.com" }]
 dependencies = [
   "pre-commit>=4.7.0",
   "pydantic>=2.14.4",
@@ -15,23 +15,23 @@ dependencies = [
   "ty>=1.5.0",
 ]
 
+[project.scripts]
+run = "agent_harness.scripts.run:main"
+
 [build-system]
 requires = ["uv_build>=0.14.0"]
 build-backend = "uv_build"
-
-[tool.uv.build-backend]
-module-name = ["agent_harness"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["agent_harness"]
 
 [tool.ruff.lint]
 select = ["C", "E", "F", "I", "W", "D", "N", "B", "PTH", "ANN"]
 ignore = ["D107"]
 exclude = [".venv"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["agent_harness"]
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-[project.scripts]
-run = "agent_harness.scripts.run:main"
+[tool.uv.build-backend]
+module-name = ["agent_harness"]
